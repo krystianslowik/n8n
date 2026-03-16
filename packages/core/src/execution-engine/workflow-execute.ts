@@ -1864,23 +1864,43 @@ export class WorkflowExecute {
 									nodeSuccessData = [executionData.data.main[0]];
 								}
 							}
-						} else {
-							// Node execution did fail so add error and stop execution
-							// TODO: Remove when AI-723 lands.
-							// For AI tool nodes with rewireOutputLogTo, preserve inputOverride and set correct output type
-							if (executionNode.rewireOutputLogTo) {
-								taskData.inputOverride =
-									this.runExecutionData.resultData.runData[executionNode.name][runIndex]
-										?.inputOverride || {};
-								taskData.data = {
-									[executionNode.rewireOutputLogTo]: [
-										[{ json: { error: executionError.message } }],
-									],
-								} as ITaskDataConnections;
+						} else if (executionNode.rewireOutputLogTo) {
+							// AI tool node failed — store error and let the agent handle it
+							// instead of stopping the workflow
+							taskData.inputOverride =
+								this.runExecutionData.resultData.runData[executionNode.name][runIndex]
+									?.inputOverride || {};
+							taskData.data = {
+								[executionNode.rewireOutputLogTo]: [[{ json: { error: executionError.message } }]],
+							} as ITaskDataConnections;
+
+							const errorRunDataExists =
+								!!this.runExecutionData.resultData.runData[executionNode.name][runIndex];
+							if (errorRunDataExists) {
+								const currentTaskData =
+									this.runExecutionData.resultData.runData[executionNode.name][runIndex];
+								Object.assign(currentTaskData, taskData);
+							} else {
+								this.runExecutionData.resultData.runData[executionNode.name].push(taskData);
 							}
 
-							// TODO: Remove when AI-723 lands.
-							// Check if entry already exists (e.g., from requests-response.ts inputOverride)
+							// Don't re-queue the tool node — the agent is already on the
+							// execution stack and will resume with the error from runData
+
+							if (!this.isCancelled) {
+								await hooks.runHook('nodeExecuteAfter', [
+									executionNode.name,
+									taskData,
+									this.runExecutionData,
+								]);
+							}
+
+							// Clear executionError and continue the main loop
+							// so the agent can resume with the error observation
+							executionError = undefined;
+							continue;
+						} else {
+							// Non-AI node execution did fail — stop execution
 							const errorRunDataExists =
 								!!this.runExecutionData.resultData.runData[executionNode.name][runIndex];
 							if (errorRunDataExists) {
@@ -1893,7 +1913,6 @@ export class WorkflowExecute {
 
 							// Add the execution data again so that it can get restarted
 							this.runExecutionData.executionData!.nodeExecutionStack.unshift(executionData);
-							// Only execute the nodeExecuteAfter hook if the node did not get aborted
 							if (!this.isCancelled) {
 								await hooks.runHook('nodeExecuteAfter', [
 									executionNode.name,
