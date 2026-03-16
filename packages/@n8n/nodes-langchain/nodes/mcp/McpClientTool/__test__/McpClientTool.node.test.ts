@@ -367,6 +367,33 @@ describe('McpClientTool', () => {
 			);
 		});
 
+		it('should register onExecutionCancellation handler', async () => {
+			jest.spyOn(Client.prototype, 'connect').mockResolvedValue();
+			jest.spyOn(Client.prototype, 'listTools').mockResolvedValue({
+				tools: [
+					{
+						name: 'MyTool1',
+						description: 'MyTool1 does something',
+						inputSchema: { type: 'object', properties: { input: { type: 'string' } } },
+					},
+				],
+			});
+
+			const onExecutionCancellation = jest.fn();
+			await new McpClientTool().supplyData.call(
+				mock<ISupplyDataFunctions>({
+					getNode: jest.fn(() => mock<INode>({ typeVersion: 1 })),
+					logger: { debug: jest.fn(), error: jest.fn() },
+					addInputData: jest.fn(() => ({ index: 0 })),
+					onExecutionCancellation,
+				}),
+				0,
+			);
+
+			expect(onExecutionCancellation).toHaveBeenCalledTimes(1);
+			expect(onExecutionCancellation).toHaveBeenCalledWith(expect.any(Function));
+		});
+
 		it('should support setting a timeout', async () => {
 			jest.spyOn(Client.prototype, 'connect').mockResolvedValue();
 			const callToolSpy = jest
@@ -455,6 +482,7 @@ describe('McpClientTool', () => {
 						authentication: 'none',
 						sseEndpoint: 'https://test.com/sse',
 						'options.timeout': 60000,
+						'options.onError': 'stopWorkflow',
 					};
 					return params[key];
 				}),
@@ -525,6 +553,7 @@ describe('McpClientTool', () => {
 							authentication: 'none',
 							sseEndpoint: 'https://test.com/sse',
 							'options.timeout': 60000,
+							'options.onError': 'stopWorkflow',
 						};
 						return params[key];
 					}),
@@ -589,6 +618,7 @@ describe('McpClientTool', () => {
 						authentication: 'none',
 						sseEndpoint: 'https://test.com/sse',
 						'options.timeout': 60000,
+						'options.onError': 'stopWorkflow',
 					};
 					return params[key];
 				}),
@@ -640,6 +670,7 @@ describe('McpClientTool', () => {
 						authentication: 'none',
 						sseEndpoint: 'https://test.com/sse',
 						'options.timeout': 60000,
+						'options.onError': 'stopWorkflow',
 					};
 					return params[key];
 				}),
@@ -673,6 +704,7 @@ describe('McpClientTool', () => {
 						authentication: 'none',
 						sseEndpoint: 'https://test.com/sse',
 						'options.timeout': 60000,
+						'options.onError': 'stopWorkflow',
 					};
 					return params[key];
 				}),
@@ -728,6 +760,7 @@ describe('McpClientTool', () => {
 						authentication: 'none',
 						sseEndpoint: 'https://test.com/sse',
 						'options.timeout': 60000,
+						'options.onError': 'stopWorkflow',
 					};
 					return params[key];
 				}),
@@ -794,6 +827,7 @@ describe('McpClientTool', () => {
 						authentication: 'none',
 						sseEndpoint: 'https://test.com/sse',
 						'options.timeout': 60000,
+						'options.onError': 'stopWorkflow',
 					};
 					return params[key];
 				}),
@@ -803,6 +837,250 @@ describe('McpClientTool', () => {
 
 			expect(result[0]).toHaveLength(1);
 			expect(result[0][0].json.response).toEqual([{ type: 'text', text: 'Weather is sunny' }]);
+		});
+
+		it('should return error data when callTool throws and onError is returnError', async () => {
+			jest.spyOn(Client.prototype, 'connect').mockResolvedValue();
+			jest
+				.spyOn(Client.prototype, 'callTool')
+				.mockRejectedValue(new Error('MCP error -32000: Connection closed'));
+			jest.spyOn(Client.prototype, 'listTools').mockResolvedValue({
+				tools: [
+					{
+						name: 'get_weather',
+						description: 'Gets the weather',
+						inputSchema: { type: 'object', properties: { location: { type: 'string' } } },
+					},
+				],
+			});
+
+			const mockNode = mock<INode>({ typeVersion: 1, type: 'mcpClientTool' });
+			const mockExecuteFunctions = mock<any>({
+				getNode: jest.fn(() => mockNode),
+				getInputData: jest.fn(() => [{ json: { tool: 'get_weather', location: 'Berlin' } }]),
+				getNodeParameter: jest.fn((key) => {
+					const params: Record<string, any> = {
+						include: 'all',
+						includeTools: [],
+						excludeTools: [],
+						authentication: 'none',
+						sseEndpoint: 'https://test.com/sse',
+						'options.timeout': 60000,
+						'options.onError': 'returnError',
+					};
+					return params[key];
+				}),
+			});
+
+			const result = await new McpClientTool().execute.call(mockExecuteFunctions);
+
+			expect(result).toEqual([
+				[{ json: { error: 'MCP error -32000: Connection closed' }, pairedItem: { item: 0 } }],
+			]);
+		});
+
+		it('should throw NodeOperationError when callTool throws and onError is stopWorkflow', async () => {
+			jest.spyOn(Client.prototype, 'connect').mockResolvedValue();
+			jest
+				.spyOn(Client.prototype, 'callTool')
+				.mockRejectedValue(new Error('MCP error -32000: Connection closed'));
+			jest.spyOn(Client.prototype, 'listTools').mockResolvedValue({
+				tools: [
+					{
+						name: 'get_weather',
+						description: 'Gets the weather',
+						inputSchema: { type: 'object', properties: { location: { type: 'string' } } },
+					},
+				],
+			});
+
+			const mockNode = mock<INode>({ typeVersion: 1, type: 'mcpClientTool' });
+			const mockExecuteFunctions = mock<any>({
+				getNode: jest.fn(() => mockNode),
+				getInputData: jest.fn(() => [{ json: { tool: 'get_weather', location: 'Berlin' } }]),
+				getNodeParameter: jest.fn((key) => {
+					const params: Record<string, any> = {
+						include: 'all',
+						includeTools: [],
+						excludeTools: [],
+						authentication: 'none',
+						sseEndpoint: 'https://test.com/sse',
+						'options.timeout': 60000,
+						'options.onError': 'stopWorkflow',
+					};
+					return params[key];
+				}),
+			});
+
+			await expect(new McpClientTool().execute.call(mockExecuteFunctions)).rejects.toThrow(
+				NodeOperationError,
+			);
+		});
+
+		it('should handle isError response and return error when onError is returnError', async () => {
+			jest.spyOn(Client.prototype, 'connect').mockResolvedValue();
+			jest.spyOn(Client.prototype, 'callTool').mockResolvedValue({
+				isError: true,
+				content: [{ type: 'text', text: 'Invalid arguments provided' }],
+			});
+			jest.spyOn(Client.prototype, 'listTools').mockResolvedValue({
+				tools: [
+					{
+						name: 'get_weather',
+						description: 'Gets the weather',
+						inputSchema: { type: 'object', properties: { location: { type: 'string' } } },
+					},
+				],
+			});
+
+			const mockNode = mock<INode>({ typeVersion: 1, type: 'mcpClientTool' });
+			const mockExecuteFunctions = mock<any>({
+				getNode: jest.fn(() => mockNode),
+				getInputData: jest.fn(() => [{ json: { tool: 'get_weather', location: 'Berlin' } }]),
+				getNodeParameter: jest.fn((key) => {
+					const params: Record<string, any> = {
+						include: 'all',
+						includeTools: [],
+						excludeTools: [],
+						authentication: 'none',
+						sseEndpoint: 'https://test.com/sse',
+						'options.timeout': 60000,
+						'options.onError': 'returnError',
+					};
+					return params[key];
+				}),
+			});
+
+			const result = await new McpClientTool().execute.call(mockExecuteFunctions);
+
+			expect(result).toEqual([
+				[{ json: { error: 'Invalid arguments provided' }, pairedItem: { item: 0 } }],
+			]);
+		});
+
+		it('should register onExecutionCancellation handler', async () => {
+			jest.spyOn(Client.prototype, 'connect').mockResolvedValue();
+			jest.spyOn(Client.prototype, 'callTool').mockResolvedValue({
+				content: [{ type: 'text', text: 'Weather is sunny' }],
+			});
+			jest.spyOn(Client.prototype, 'listTools').mockResolvedValue({
+				tools: [
+					{
+						name: 'get_weather',
+						description: 'Gets the weather',
+						inputSchema: { type: 'object', properties: { location: { type: 'string' } } },
+					},
+				],
+			});
+
+			const mockNode = mock<INode>({ typeVersion: 1, type: 'mcpClientTool' });
+			const onExecutionCancellation = jest.fn();
+			const mockExecuteFunctions = mock<any>({
+				getNode: jest.fn(() => mockNode),
+				getInputData: jest.fn(() => [{ json: { tool: 'get_weather', location: 'Berlin' } }]),
+				getNodeParameter: jest.fn((key) => {
+					const params: Record<string, any> = {
+						include: 'all',
+						includeTools: [],
+						excludeTools: [],
+						authentication: 'none',
+						sseEndpoint: 'https://test.com/sse',
+						'options.timeout': 60000,
+						'options.onError': 'stopWorkflow',
+					};
+					return params[key];
+				}),
+				onExecutionCancellation,
+			});
+
+			await new McpClientTool().execute.call(mockExecuteFunctions);
+
+			expect(onExecutionCancellation).toHaveBeenCalledTimes(1);
+			expect(onExecutionCancellation).toHaveBeenCalledWith(expect.any(Function));
+		});
+
+		it('should throw on isError response when onError is stopWorkflow', async () => {
+			jest.spyOn(Client.prototype, 'connect').mockResolvedValue();
+			jest.spyOn(Client.prototype, 'callTool').mockResolvedValue({
+				isError: true,
+				content: [{ type: 'text', text: 'Server error -32000' }],
+			});
+			jest.spyOn(Client.prototype, 'listTools').mockResolvedValue({
+				tools: [
+					{
+						name: 'get_weather',
+						description: 'Gets the weather',
+						inputSchema: { type: 'object', properties: { location: { type: 'string' } } },
+					},
+				],
+			});
+
+			const mockNode = mock<INode>({ typeVersion: 1, type: 'mcpClientTool' });
+			const mockExecuteFunctions = mock<any>({
+				getNode: jest.fn(() => mockNode),
+				getInputData: jest.fn(() => [{ json: { tool: 'get_weather', location: 'Berlin' } }]),
+				getNodeParameter: jest.fn((key) => {
+					const params: Record<string, any> = {
+						include: 'all',
+						includeTools: [],
+						excludeTools: [],
+						authentication: 'none',
+						sseEndpoint: 'https://test.com/sse',
+						'options.timeout': 60000,
+						'options.onError': 'stopWorkflow',
+					};
+					return params[key];
+				}),
+			});
+
+			await expect(new McpClientTool().execute.call(mockExecuteFunctions)).rejects.toThrow(
+				NodeOperationError,
+			);
+		});
+
+		it('should not throw when cancellation handler is called after client is already closed', async () => {
+			jest.spyOn(Client.prototype, 'connect').mockResolvedValue();
+			const closeSpy = jest.spyOn(Client.prototype, 'close').mockResolvedValue();
+			jest.spyOn(Client.prototype, 'callTool').mockResolvedValue({
+				content: [{ type: 'text', text: 'Weather is sunny' }],
+			});
+			jest.spyOn(Client.prototype, 'listTools').mockResolvedValue({
+				tools: [
+					{
+						name: 'get_weather',
+						description: 'Gets the weather',
+						inputSchema: { type: 'object', properties: { location: { type: 'string' } } },
+					},
+				],
+			});
+
+			const mockNode = mock<INode>({ typeVersion: 1, type: 'mcpClientTool' });
+			const cancellationHandlers: Array<() => Promise<void>> = [];
+			const mockExecuteFunctions = mock<any>({
+				getNode: jest.fn(() => mockNode),
+				getInputData: jest.fn(() => [{ json: { tool: 'get_weather', location: 'Berlin' } }]),
+				getNodeParameter: jest.fn((key) => {
+					const params: Record<string, any> = {
+						include: 'all',
+						includeTools: [],
+						excludeTools: [],
+						authentication: 'none',
+						sseEndpoint: 'https://test.com/sse',
+						'options.timeout': 60000,
+						'options.onError': 'stopWorkflow',
+					};
+					return params[key];
+				}),
+				onExecutionCancellation: jest.fn((handler: () => Promise<void>) => {
+					cancellationHandlers.push(handler);
+				}),
+			});
+
+			await new McpClientTool().execute.call(mockExecuteFunctions);
+
+			// Simulate: close already called, then cancellation fires
+			closeSpy.mockRejectedValue(new Error('Already closed'));
+			await expect(cancellationHandlers[0]()).resolves.toBeUndefined();
 		});
 
 		it('should execute tool with timeout', async () => {

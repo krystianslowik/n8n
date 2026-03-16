@@ -16,7 +16,12 @@ import { logWrapper, getConnectionHintNoticeField } from '@n8n/ai-utilities';
 
 import { getTools } from './loadOptions';
 import type { McpToolIncludeMode } from './types';
-import { createCallTool, getSelectedTools, mcpToolToDynamicTool } from './utils';
+import {
+	createCallTool,
+	getErrorDescriptionFromToolCall,
+	getSelectedTools,
+	mcpToolToDynamicTool,
+} from './utils';
 import { credentials, transportSelect } from '../shared/descriptions';
 import type { McpAuthenticationOption, McpServerTransport } from '../shared/types';
 import {
@@ -38,6 +43,7 @@ function getNodeConfig(
 ): {
 	authentication: McpAuthenticationOption;
 	timeout: number;
+	onError: 'returnError' | 'stopWorkflow';
 	serverTransport: McpServerTransport;
 	endpointUrl: string;
 	mode: McpToolIncludeMode;
@@ -50,6 +56,9 @@ function getNodeConfig(
 		itemIndex,
 	) as McpAuthenticationOption;
 	const timeout = ctx.getNodeParameter('options.timeout', itemIndex, 60000) as number;
+	const onError = ctx.getNodeParameter('options.onError', itemIndex, 'stopWorkflow') as
+		| 'returnError'
+		| 'stopWorkflow';
 
 	let serverTransport: McpServerTransport;
 	let endpointUrl: string;
@@ -68,6 +77,7 @@ function getNodeConfig(
 	return {
 		authentication,
 		timeout,
+		onError,
 		serverTransport,
 		endpointUrl,
 		mode,
@@ -326,6 +336,26 @@ export class McpClientTool implements INodeType {
 				default: {},
 				options: [
 					{
+						displayName: 'On Error',
+						name: 'onError',
+						type: 'options',
+						default: 'stopWorkflow',
+						description:
+							'What to do when a tool call fails at runtime. Connection and setup errors always stop the workflow',
+						options: [
+							{
+								name: 'Stop Workflow',
+								value: 'stopWorkflow',
+								description: 'Stop the workflow execution on tool error',
+							},
+							{
+								name: 'Return Error to Agent',
+								value: 'returnError',
+								description: 'Return the error message so the AI agent can handle it',
+							},
+						],
+					},
+					{
 						displayName: 'Timeout',
 						name: 'timeout',
 						type: 'number',
@@ -363,6 +393,12 @@ export class McpClientTool implements INodeType {
 		}
 
 		this.logger.debug('McpClientTool: Successfully connected to MCP Server');
+
+		this.onExecutionCancellation(async () => {
+			try {
+				await client.close();
+			} catch {}
+		});
 
 		if (!mcpTools?.length) {
 			return setError(
@@ -404,6 +440,7 @@ export class McpClientTool implements INodeType {
 			const item = items[itemIndex];
 			const config = getNodeConfig(this, itemIndex);
 
+			// Connection errors always throw (configuration errors)
 			const { client, mcpTools, error } = await connectAndGetTools(this, config);
 
 			if (error) {
@@ -414,9 +451,13 @@ export class McpClientTool implements INodeType {
 				throw new NodeOperationError(node, 'MCP Server returned no tools', { itemIndex });
 			}
 
+			this.onExecutionCancellation(async () => {
+				try {
+					await client.close();
+				} catch {}
+			});
+
 			for (const tool of mcpTools) {
-				// Check for tool name in item.json.tool (for toolkit execution from agent)
-				// or item.tool (for direct execution)
 				if (!item.json.tool || typeof item.json.tool !== 'string') {
 					throw new NodeOperationError(node, 'Tool name not found in item.json.tool or item.tool', {
 						itemIndex,
@@ -425,11 +466,8 @@ export class McpClientTool implements INodeType {
 
 				const toolName = item.json.tool;
 				if (toolName === tool.name) {
-					// Extract the tool name from arguments before passing to MCP
 					const { tool: _, ...toolArguments } = item.json;
 					const schema: JSONSchema7 = tool.inputSchema;
-					// When additionalProperties is not explicitly true, filter to schema-defined properties.
-					// Otherwise, pass all arguments through
 					const sanitizedToolArguments: IDataObject =
 						schema.additionalProperties !== true
 							? pick(toolArguments, Object.keys(schema.properties ?? {}))
@@ -442,17 +480,37 @@ export class McpClientTool implements INodeType {
 						name: tool.name,
 						arguments: sanitizedToolArguments,
 					};
-					const result = await client.callTool(params, CallToolResultSchema, {
-						timeout: config.timeout,
-					});
-					returnData.push({
-						json: {
-							response: result.content as IDataObject,
-						},
-						pairedItem: {
-							item: itemIndex,
-						},
-					});
+
+					// Tool call errors respect the On Error toggle
+					try {
+						const result = await client.callTool(params, CallToolResultSchema, {
+							timeout: config.timeout,
+						});
+
+						if (result.isError) {
+							const errorText = getErrorDescriptionFromToolCall(result) ?? 'Tool returned an error';
+							throw new NodeOperationError(node, errorText, { itemIndex });
+						}
+
+						returnData.push({
+							json: {
+								response: result.content as IDataObject,
+							},
+							pairedItem: {
+								item: itemIndex,
+							},
+						});
+					} catch (e) {
+						const errorMessage = e instanceof Error ? e.message : String(e);
+						if (config.onError === 'returnError') {
+							returnData.push({
+								json: { error: errorMessage },
+								pairedItem: { item: itemIndex },
+							});
+							continue;
+						}
+						throw new NodeOperationError(node, errorMessage, { itemIndex });
+					}
 				}
 			}
 		}
